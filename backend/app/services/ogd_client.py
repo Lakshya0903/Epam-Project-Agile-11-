@@ -31,6 +31,11 @@ class OGDNotConfiguredError(OGDError):
     pass
 
 
+class OGDAuthError(OGDError):
+    """Raised when OGD API rejects credentials (HTTP 401/403 or missing/invalid API key)."""
+    pass
+
+
 class OGDTimeoutError(OGDError):
     """Raised when external OGD API request times out."""
     pass
@@ -52,8 +57,26 @@ class OGDResponseError(OGDError):
 
 
 def is_ogd_configured() -> bool:
-    """Return True if an official OGD API key is onboarded in settings."""
-    return bool(settings.ogd_api_key and settings.ogd_api_key.strip())
+    """Return True if a non-placeholder OGD API key is configured in settings."""
+    key = (settings.ogd_api_key or "").strip()
+    if not key or len(key) < 8:
+        return False
+    lowered = key.lower()
+    invalid_markers = ("your_", "placeholder", "changeme", "replace_me", "<")
+    if any(marker in lowered for marker in invalid_markers):
+        return False
+    return True
+
+
+def _sanitize_error_text(text: str) -> str:
+    """Scrub any API key value from error messages before logging or persisting."""
+    if not text:
+        return ""
+    clean = str(text)
+    key = (settings.ogd_api_key or "").strip()
+    if key and key in clean:
+        clean = clean.replace(key, "***REDACTED***")
+    return clean
 
 
 def _build_safe_url_log(base_url: str, params: Dict[str, str]) -> str:
@@ -169,25 +192,49 @@ def fetch_ogd_records(
 
         except urllib.error.HTTPError as http_err:
             last_error = http_err
+            err_body = ""
+            try:
+                raw_err = http_err.read(4096)
+                if isinstance(raw_err, (bytes, bytearray)):
+                    err_body = _sanitize_error_text(raw_err.decode("utf-8", errors="ignore"))
+            except Exception:
+                err_body = ""
+
             if http_err.code == 429:
                 logger.warning("OGD API Rate Limit exceeded (HTTP 429)")
                 raise OGDRateLimitError("OGD API rate limit reached (HTTP 429). Retry throttled.") from http_err
+
+            if http_err.code in (401, 403):
+                logger.warning("OGD API authentication failed (HTTP %d): invalid or unauthorized API key", http_err.code)
+                raise OGDAuthError(
+                    f"OGD API authentication failed (HTTP {http_err.code}): verify OGD_API_KEY."
+                ) from http_err
+
+            if http_err.code == 400 and any(
+                tok in err_body.lower() for tok in ("authorization", "api-key", "api key", "invalid key")
+            ):
+                logger.warning("OGD API rejected authorization header/key (HTTP 400)")
+                raise OGDAuthError(
+                    "OGD API authentication failed (HTTP 400): API key missing or invalid."
+                ) from http_err
+
             if 500 <= http_err.code < 600 and attempt < max_retries:
                 backoff = min(1.0 * (2 ** attempt), 4.0)
                 logger.warning("OGD API HTTP %d transient error on attempt %d; retrying in %.1fs", http_err.code, attempt + 1, backoff)
                 time.sleep(backoff)
                 continue
-            logger.warning("OGD API HTTP Error %d: %s", http_err.code, http_err.reason)
-            raise OGDResponseError(f"OGD API HTTP Error {http_err.code}: {http_err.reason}") from http_err
+            detail_msg = _sanitize_error_text(f"{http_err.reason} {err_body}".strip())
+            logger.warning("OGD API HTTP Error %d: %s", http_err.code, detail_msg)
+            raise OGDResponseError(f"OGD API HTTP Error {http_err.code}: {detail_msg}") from http_err
 
         except (urllib.error.URLError, TimeoutError) as net_err:
             last_error = net_err
-            reason_str = str(net_err).lower()
+            reason_str = _sanitize_error_text(str(net_err)).lower()
             is_timeout = "timed out" in reason_str or isinstance(net_err, TimeoutError)
 
             if attempt < max_retries:
                 backoff = min(1.0 * (2 ** attempt), 4.0)
-                logger.warning("OGD network/timeout error on attempt %d; retrying in %.1fs: %s", attempt + 1, backoff, net_err)
+                logger.warning("OGD network/timeout error on attempt %d; retrying in %.1fs: %s", attempt + 1, backoff, _sanitize_error_text(str(net_err)))
                 time.sleep(backoff)
                 continue
 
@@ -195,16 +242,19 @@ def fetch_ogd_records(
                 logger.warning("OGD API request timed out after %.1fs", req_timeout)
                 raise OGDTimeoutError(f"OGD API request timed out after {req_timeout}s") from net_err
 
-            logger.warning("Network connection to data.gov.in failed: %s", net_err)
-            raise OGDConnectionError(f"Connection to official data.gov.in failed: {net_err}") from net_err
+            logger.warning("Network connection to data.gov.in failed: %s", _sanitize_error_text(str(net_err)))
+            raise OGDConnectionError(f"Connection to official data.gov.in failed: {_sanitize_error_text(str(net_err))}") from net_err
 
         except OGDError:
             raise
 
         except Exception as exc:
-            logger.error("Unexpected error querying OGD API: %s", exc)
-            raise OGDError(f"Unexpected OGD API error: {exc}") from exc
+            safe_exc = _sanitize_error_text(str(exc))
+            logger.error("Unexpected error querying OGD API: %s", safe_exc)
+            raise OGDError(f"Unexpected OGD API error: {safe_exc}") from exc
 
     if isinstance(last_error, Exception):
         raise OGDError(f"Failed to fetch OGD records after {max_retries + 1} attempts: {last_error}") from last_error
     return []
+
+

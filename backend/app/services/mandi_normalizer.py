@@ -245,4 +245,3 @@ def validate_mandi_record(raw: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]]
     }
     return normalized, None
 
-Displaying mandi_normalizer.py.
