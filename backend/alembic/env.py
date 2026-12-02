@@ -22,9 +22,10 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-# Set database URL dynamically from app settings if not already provided
-if not config.get_main_option("sqlalchemy.url") and getattr(settings, "database_url", None):
-    config.set_main_option("sqlalchemy.url", settings.database_url)
+# Always prioritize DATABASE_URL from environment or app settings over alembic.ini default
+effective_url = os.environ.get("DATABASE_URL") or getattr(settings, "database_url", None)
+if effective_url:
+    config.set_main_option("sqlalchemy.url", effective_url)
 
 target_metadata = Base.metadata
 
