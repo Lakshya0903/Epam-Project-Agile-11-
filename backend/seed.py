@@ -12,7 +12,7 @@ Seeds:
   4. Benchmark Mandi Price History for Market Analytics
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import sys
 import os
 
@@ -169,6 +169,7 @@ for p in partners:
 
 farmer_profile = db.query(models.FarmerProfile).first()
 if farmer_profile:
+    now_utc = datetime.now(timezone.utc)
     demo_produce = [
         dict(
             farmer_id=farmer_profile.id,
@@ -177,6 +178,10 @@ if farmer_profile:
             unit="kg",
             quality_grade="A",
             price_per_unit=28.0,
+            harvest_date=now_utc,
+            expected_shelf_life_days=5,
+            expiry_date=now_utc + timedelta(days=5),
+            requires_cold_chain=False,
             pickup_location="Delhi Rural",
             status=models.ProduceStatus.available,
         ),
@@ -187,6 +192,10 @@ if farmer_profile:
             unit="kg",
             quality_grade="A",
             price_per_unit=24.0,
+            harvest_date=now_utc,
+            expected_shelf_life_days=21,
+            expiry_date=now_utc + timedelta(days=21),
+            requires_cold_chain=False,
             pickup_location="Delhi Rural",
             status=models.ProduceStatus.available,
         ),
@@ -195,8 +204,12 @@ if farmer_profile:
             product_name="Agra Potatoes",
             quantity_available=400.0,
             unit="kg",
-            quality_grade="A",
+            quality_grade="B",
             price_per_unit=16.0,
+            harvest_date=now_utc,
+            expected_shelf_life_days=30,
+            expiry_date=now_utc + timedelta(days=30),
+            requires_cold_chain=False,
             pickup_location="Delhi Rural",
             status=models.ProduceStatus.available,
         ),
@@ -207,6 +220,10 @@ if farmer_profile:
             unit="litre",
             quality_grade="A",
             price_per_unit=65.0,
+            harvest_date=now_utc,
+            expected_shelf_life_days=2,
+            expiry_date=now_utc + timedelta(days=2),
+            requires_cold_chain=True,
             pickup_location="Delhi Rural",
             status=models.ProduceStatus.available,
         ),
@@ -219,23 +236,66 @@ if farmer_profile:
             print(f"Created produce: {item['product_name']}")
 
 
-# ---------- 4. BENCHMARK MANDI PRICE RECORDS ----------
+# ---------- 4. BENCHMARK MANDI PRICE RECORDS (PHASE 3) ----------
 
 mandi_records = [
-    dict(state="Delhi", district="North", market="Azadpur", commodity="Tomato", arrival_date="2026-11-01", min_price=2400, max_price=3300, modal_price=2850, arrivals_ton=195),
-    dict(state="Maharashtra", district="Nashik", market="Lasalgaon", commodity="Onion", arrival_date="2026-11-01", min_price=1850, max_price=2700, modal_price=2300, arrivals_ton=820),
-    dict(state="Uttar Pradesh", district="Agra", market="Agra", commodity="Potato", arrival_date="2026-11-01", min_price=1350, max_price=1750, modal_price=1550, arrivals_ton=510),
+    # Tomato (Delhi - Azadpur Mandi)
+    dict(state="Delhi", district="North", market="Azadpur", commodity="Tomato", variety="Hybrid", arrival_date="2026-10-26", min_price=1800, max_price=2600, modal_price=2200, arrivals_ton=320, source="seed"),
+    dict(state="Delhi", district="North", market="Azadpur", commodity="Tomato", variety="Hybrid", arrival_date="2026-10-27", min_price=1900, max_price=2700, modal_price=2300, arrivals_ton=290, source="seed"),
+    dict(state="Delhi", district="North", market="Azadpur", commodity="Tomato", variety="Hybrid", arrival_date="2026-10-28", min_price=2000, max_price=2800, modal_price=2400, arrivals_ton=270, source="seed"),
+    dict(state="Delhi", district="North", market="Azadpur", commodity="Tomato", variety="Hybrid", arrival_date="2026-10-29", min_price=2100, max_price=2900, modal_price=2500, arrivals_ton=250, source="seed"),
+    dict(state="Delhi", district="North", market="Azadpur", commodity="Tomato", variety="Hybrid", arrival_date="2026-10-30", min_price=2200, max_price=3100, modal_price=2650, arrivals_ton=230, source="seed"),
+    dict(state="Delhi", district="North", market="Azadpur", commodity="Tomato", variety="Hybrid", arrival_date="2026-10-31", min_price=2300, max_price=3200, modal_price=2750, arrivals_ton=210, source="seed"),
+    dict(state="Delhi", district="North", market="Azadpur", commodity="Tomato", variety="Hybrid", arrival_date="2026-11-01", min_price=2400, max_price=3300, modal_price=2850, arrivals_ton=195, source="seed"),
+
+    # Onion (Maharashtra - Lasalgaon Mandi, Nashik)
+    dict(state="Maharashtra", district="Nashik", market="Lasalgaon", commodity="Onion", variety="Red", arrival_date="2026-10-26", min_price=1600, max_price=2400, modal_price=2050, arrivals_ton=950, source="seed"),
+    dict(state="Maharashtra", district="Nashik", market="Lasalgaon", commodity="Onion", variety="Red", arrival_date="2026-10-27", min_price=1650, max_price=2450, modal_price=2100, arrivals_ton=920, source="seed"),
+    dict(state="Maharashtra", district="Nashik", market="Lasalgaon", commodity="Onion", variety="Red", arrival_date="2026-10-28", min_price=1700, max_price=2500, modal_price=2150, arrivals_ton=890, source="seed"),
+    dict(state="Maharashtra", district="Nashik", market="Lasalgaon", commodity="Onion", variety="Red", arrival_date="2026-10-29", min_price=1700, max_price=2550, modal_price=2150, arrivals_ton=900, source="seed"),
+    dict(state="Maharashtra", district="Nashik", market="Lasalgaon", commodity="Onion", variety="Red", arrival_date="2026-10-30", min_price=1750, max_price=2600, modal_price=2200, arrivals_ton=870, source="seed"),
+    dict(state="Maharashtra", district="Nashik", market="Lasalgaon", commodity="Onion", variety="Red", arrival_date="2026-10-31", min_price=1800, max_price=2650, modal_price=2250, arrivals_ton=850, source="seed"),
+    dict(state="Maharashtra", district="Nashik", market="Lasalgaon", commodity="Onion", variety="Red", arrival_date="2026-11-01", min_price=1850, max_price=2700, modal_price=2300, arrivals_ton=820, source="seed"),
+
+    # Potato (Uttar Pradesh - Agra Mandi)
+    dict(state="Uttar Pradesh", district="Agra", market="Agra", commodity="Potato", variety="Desi", arrival_date="2026-10-26", min_price=1200, max_price=1600, modal_price=1400, arrivals_ton=600, source="seed"),
+    dict(state="Uttar Pradesh", district="Agra", market="Agra", commodity="Potato", variety="Desi", arrival_date="2026-10-27", min_price=1220, max_price=1620, modal_price=1420, arrivals_ton=580, source="seed"),
+    dict(state="Uttar Pradesh", district="Agra", market="Agra", commodity="Potato", variety="Desi", arrival_date="2026-10-28", min_price=1250, max_price=1650, modal_price=1450, arrivals_ton=570, source="seed"),
+    dict(state="Uttar Pradesh", district="Agra", market="Agra", commodity="Potato", variety="Desi", arrival_date="2026-10-29", min_price=1280, max_price=1680, modal_price=1480, arrivals_ton=550, source="seed"),
+    dict(state="Uttar Pradesh", district="Agra", market="Agra", commodity="Potato", variety="Desi", arrival_date="2026-10-30", min_price=1300, max_price=1700, modal_price=1500, arrivals_ton=540, source="seed"),
+    dict(state="Uttar Pradesh", district="Agra", market="Agra", commodity="Potato", variety="Desi", arrival_date="2026-10-31", min_price=1320, max_price=1720, modal_price=1520, arrivals_ton=530, source="seed"),
+    dict(state="Uttar Pradesh", district="Agra", market="Agra", commodity="Potato", variety="Desi", arrival_date="2026-11-01", min_price=1350, max_price=1750, modal_price=1550, arrivals_ton=510, source="seed"),
+
+    # Wheat (Punjab - Khanna Mandi, Ludhiana)
+    dict(state="Punjab", district="Ludhiana", market="Khanna", commodity="Wheat", variety="Sharbati", arrival_date="2026-10-26", min_price=2200, max_price=2500, modal_price=2350, arrivals_ton=1200, source="seed"),
+    dict(state="Punjab", district="Ludhiana", market="Khanna", commodity="Wheat", variety="Sharbati", arrival_date="2026-10-27", min_price=2220, max_price=2520, modal_price=2370, arrivals_ton=1150, source="seed"),
+    dict(state="Punjab", district="Ludhiana", market="Khanna", commodity="Wheat", variety="Sharbati", arrival_date="2026-10-28", min_price=2250, max_price=2550, modal_price=2400, arrivals_ton=1100, source="seed"),
+    dict(state="Punjab", district="Ludhiana", market="Khanna", commodity="Wheat", variety="Sharbati", arrival_date="2026-10-29", min_price=2260, max_price=2560, modal_price=2410, arrivals_ton=1080, source="seed"),
+    dict(state="Punjab", district="Ludhiana", market="Khanna", commodity="Wheat", variety="Sharbati", arrival_date="2026-10-30", min_price=2280, max_price=2580, modal_price=2430, arrivals_ton=1050, source="seed"),
+    dict(state="Punjab", district="Ludhiana", market="Khanna", commodity="Wheat", variety="Sharbati", arrival_date="2026-10-31", min_price=2300, max_price=2600, modal_price=2450, arrivals_ton=1020, source="seed"),
+    dict(state="Punjab", district="Ludhiana", market="Khanna", commodity="Wheat", variety="Sharbati", arrival_date="2026-11-01", min_price=2320, max_price=2620, modal_price=2470, arrivals_ton=1000, source="seed"),
+
+    # Rice (Haryana - Karnal Mandi)
+    dict(state="Haryana", district="Karnal", market="Karnal", commodity="Rice", variety="Basmati", arrival_date="2026-10-26", min_price=3400, max_price=4200, modal_price=3800, arrivals_ton=800, source="seed"),
+    dict(state="Haryana", district="Karnal", market="Karnal", commodity="Rice", variety="Basmati", arrival_date="2026-10-27", min_price=3450, max_price=4250, modal_price=3850, arrivals_ton=780, source="seed"),
+    dict(state="Haryana", district="Karnal", market="Karnal", commodity="Rice", variety="Basmati", arrival_date="2026-10-28", min_price=3500, max_price=4300, modal_price=3900, arrivals_ton=750, source="seed"),
+    dict(state="Haryana", district="Karnal", market="Karnal", commodity="Rice", variety="Basmati", arrival_date="2026-10-29", min_price=3520, max_price=4320, modal_price=3920, arrivals_ton=730, source="seed"),
+    dict(state="Haryana", district="Karnal", market="Karnal", commodity="Rice", variety="Basmati", arrival_date="2026-10-30", min_price=3550, max_price=4350, modal_price=3950, arrivals_ton=710, source="seed"),
+    dict(state="Haryana", district="Karnal", market="Karnal", commodity="Rice", variety="Basmati", arrival_date="2026-10-31", min_price=3600, max_price=4400, modal_price=4000, arrivals_ton=690, source="seed"),
+    dict(state="Haryana", district="Karnal", market="Karnal", commodity="Rice", variety="Basmati", arrival_date="2026-11-01", min_price=3650, max_price=4450, modal_price=4050, arrivals_ton=670, source="seed"),
 ]
 
 for rec in mandi_records:
     exists = db.query(models.MandiPriceRecord).filter(
+        models.MandiPriceRecord.state == rec["state"],
+        models.MandiPriceRecord.district == rec["district"],
         models.MandiPriceRecord.market == rec["market"],
         models.MandiPriceRecord.commodity == rec["commodity"],
         models.MandiPriceRecord.arrival_date == rec["arrival_date"],
     ).first()
     if not exists:
         db.add(models.MandiPriceRecord(**rec))
-        print(f"Created mandi benchmark: {rec['commodity']} @ {rec['market']}")
+        print(f"Created mandi benchmark: {rec['commodity']} @ {rec['market']} ({rec['arrival_date']})")
 
 
 
