@@ -128,3 +128,4 @@ def print_benchmark_table(experiment_output: Dict[str, Any]):
 if __name__ == "__main__":
     output = run_benchmark_experiment()
     print_benchmark_table(output)
+

@@ -172,3 +172,4 @@ if __name__ == "__main__":
         forecasts = model.predict(horizon_days=horizon)
         print(f"Algorithm: {model.name:<22} | Forecasts (Days +1..+{horizon}): {forecasts}")
     print("=" * 60)
+
