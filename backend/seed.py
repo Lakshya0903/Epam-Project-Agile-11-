@@ -12,7 +12,7 @@ Seeds:
   4. Benchmark Mandi Price History for Market Analytics
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import sys
 import os
 
@@ -169,6 +169,7 @@ for p in partners:
 
 farmer_profile = db.query(models.FarmerProfile).first()
 if farmer_profile:
+    now_utc = datetime.now(timezone.utc)
     demo_produce = [
         dict(
             farmer_id=farmer_profile.id,
@@ -177,6 +178,10 @@ if farmer_profile:
             unit="kg",
             quality_grade="A",
             price_per_unit=28.0,
+            harvest_date=now_utc,
+            expected_shelf_life_days=5,
+            expiry_date=now_utc + timedelta(days=5),
+            requires_cold_chain=False,
             pickup_location="Delhi Rural",
             status=models.ProduceStatus.available,
         ),
@@ -187,6 +192,10 @@ if farmer_profile:
             unit="kg",
             quality_grade="A",
             price_per_unit=24.0,
+            harvest_date=now_utc,
+            expected_shelf_life_days=21,
+            expiry_date=now_utc + timedelta(days=21),
+            requires_cold_chain=False,
             pickup_location="Delhi Rural",
             status=models.ProduceStatus.available,
         ),
@@ -195,8 +204,12 @@ if farmer_profile:
             product_name="Agra Potatoes",
             quantity_available=400.0,
             unit="kg",
-            quality_grade="A",
+            quality_grade="B",
             price_per_unit=16.0,
+            harvest_date=now_utc,
+            expected_shelf_life_days=30,
+            expiry_date=now_utc + timedelta(days=30),
+            requires_cold_chain=False,
             pickup_location="Delhi Rural",
             status=models.ProduceStatus.available,
         ),
@@ -207,6 +220,10 @@ if farmer_profile:
             unit="litre",
             quality_grade="A",
             price_per_unit=65.0,
+            harvest_date=now_utc,
+            expected_shelf_life_days=2,
+            expiry_date=now_utc + timedelta(days=2),
+            requires_cold_chain=True,
             pickup_location="Delhi Rural",
             status=models.ProduceStatus.available,
         ),
