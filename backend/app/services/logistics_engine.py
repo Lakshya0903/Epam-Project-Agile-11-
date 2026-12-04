@@ -1,33 +1,28 @@
 """
 Logistics Engine: Fleet Selection & Multi-Stop Route Optimization
 Primary Maintainer: Hemant Yadav (Backend Developer 3)
+Extended for Phase 4: Strict Cold-Chain Compatibility & Capacity Enforcement.
 """
 
 from typing import List, Optional, Tuple
+from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
 from .. import models
 from ..utils.geo import estimate_distance_km
 from ..utils.otp import generate_otp
-
-COLD_CHAIN_KEYWORDS = {
-    "milk",
-    "paneer",
-    "curd",
-    "yogurt",
-    "meat",
-    "fish",
-    "chicken",
-    "egg",
-    "cream",
-}
+from .produce_engine import COLD_CHAIN_KEYWORDS, infer_cold_chain
 
 
 def _requires_cold_chain(order: models.Order) -> bool:
     """Determine whether any items in the order necessitate temperature-controlled transport."""
     for item in order.items:
-        name = (item.produce.product_name or "").lower()
-        if any(kw in name for kw in COLD_CHAIN_KEYWORDS):
+        produce = item.produce
+        if not produce:
+            continue
+        if getattr(produce, "requires_cold_chain", False):
+            return True
+        if infer_cold_chain(produce.product_name):
             return True
     return False
 
@@ -38,7 +33,11 @@ def _find_best_partner(
     distance_km: float,
     need_cold_chain: bool,
 ) -> Optional[models.LogisticsPartner]:
-    """Identify the most cost-effective and highly-rated available vehicle partner."""
+    """
+    Identify the most cost-effective and highly-rated available vehicle partner.
+    Strictly enforces capacity AND cold-chain compatibility (never falls back to
+    incompatible non-cold-chain or under-capacity vehicles).
+    """
     query = db.query(models.LogisticsPartner).filter(
         models.LogisticsPartner.is_available == True,  # noqa: E712
         models.LogisticsPartner.capacity_kg >= weight_kg,
@@ -48,15 +47,6 @@ def _find_best_partner(
         query = query.filter(models.LogisticsPartner.supports_cold_chain == True)  # noqa: E712
 
     candidates = query.all()
-
-    # Fallback to available fleet if exact match is empty
-    if not candidates:
-        candidates = (
-            db.query(models.LogisticsPartner)
-            .filter(models.LogisticsPartner.is_available == True)  # noqa: E712
-            .all()
-        )
-
     if not candidates:
         return None
 
@@ -188,6 +178,15 @@ def assign_logistics_for_order(
     need_cold_chain = _requires_cold_chain(order)
     partner = _find_best_partner(db, weight_kg, distance, need_cold_chain)
 
+    if need_cold_chain and not partner:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"Cold-chain transport is mandatory for this order ({weight_kg} kg), "
+                "but no compatible cold-chain logistics partner with sufficient capacity is available."
+            ),
+        )
+
     existing = db.query(models.Delivery).filter(models.Delivery.order_id == order.id).first()
     if existing:
         db.delete(existing)
@@ -220,18 +219,23 @@ def assign_logistics_for_order(
 def assign_logistics_for_batch(
     db: Session,
     batch: models.DeliveryBatch,
-) -> None:
-    """BATCH DELIVERY: Assigns single consolidated vehicle route and splits freight by weight."""
+) -> bool:
+    """
+    BATCH DELIVERY: Assigns single consolidated vehicle route and splits freight by weight.
+    Enforces strict cold-chain compatibility and returns True if dispatched, False otherwise.
+    """
     orders: List[models.Order] = db.query(models.Order).filter(models.Order.batch_id == batch.id).all()
     if not orders:
-        return
+        return False
 
     route_labels, total_distance = _optimize_batch_route(orders)
-    need_cold_chain = any(_requires_cold_chain(order) for order in orders)
+    need_cold_chain = bool(getattr(batch, "requires_cold_chain", False)) or any(
+        _requires_cold_chain(order) for order in orders
+    )
 
     partner = _find_best_partner(db, batch.total_weight_kg, total_distance, need_cold_chain)
     if not partner:
-        return
+        return False
 
     batch.logistics_partner_id = partner.id
     batch.status = "dispatched"
@@ -264,3 +268,4 @@ def assign_logistics_for_batch(
         order.status = models.OrderStatus.out_for_delivery
 
     db.flush()
+    return True
