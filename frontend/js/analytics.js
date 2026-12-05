@@ -157,10 +157,11 @@ async function loadAnalyticsData() {
   const chartBox = document.getElementById("chart-container");
 
   try {
-    // Parallel fetch: Summary analytics and Selling-price guidance
-    const [summary, guidance] = await Promise.all([
+    // Parallel fetch: Summary analytics, Selling-price guidance, and Mandi vs FarmCart comparison
+    const [summary, guidance, comparison] = await Promise.all([
       apiRequest(`/analytics/summary?${params.toString()}`, { auth: false }).catch(() => null),
       apiRequest(`/analytics/selling-price-guidance?${params.toString()}`, { auth: false }).catch(() => null),
+      apiRequest(`/analytics/comparison?${params.toString()}`, { auth: false }).catch(() => null),
     ]);
 
     // Discard response if a newer selection request has been initiated
@@ -171,11 +172,13 @@ async function loadAnalyticsData() {
 
     renderSummaryMetrics(summary);
     renderPriceGuidance(guidance);
+    renderMandiComparison(comparison);
   } catch (err) {
     if (reqId === activeAnalyticsRequestId) {
       console.error("Error loading analytics data:", err);
       renderSummaryMetrics(null);
       renderPriceGuidance(null);
+      renderMandiComparison(null);
     }
   }
 }
@@ -315,6 +318,96 @@ function renderPriceGuidance(guidance) {
       and <strong>75th percentile (Q3: ₹${guidance.suggested_max_price_kg}/kg)</strong> of official wholesale modal prices.
     `;
   }
+}
+
+function renderMandiComparison(cmp) {
+  const ctxEl = document.getElementById("cmp-context");
+  const mandiBadge = document.getElementById("cmp-mandi-source-badge");
+  const mandiPriceEl = document.getElementById("cmp-mandi-price");
+  const mandiMetaEl = document.getElementById("cmp-mandi-meta");
+  const fcPriceEl = document.getElementById("cmp-fc-price");
+  const fcMetaEl = document.getElementById("cmp-fc-meta");
+  const diffValEl = document.getElementById("cmp-diff-val");
+  const diffPctEl = document.getElementById("cmp-diff-pct");
+  const limEl = document.getElementById("cmp-limitation-note");
+  const tbody = document.getElementById("cmp-listings-body");
+  if (!tbody) return;
+
+  if (!cmp) {
+    tbody.innerHTML = `<tr><td colspan="6" class="small-note">Comparison data unavailable.</td></tr>`;
+    return;
+  }
+
+  if (ctxEl) ctxEl.textContent = `${cmp.canonical_commodity || cmp.commodity} • ${cmp.geographic_context || "Market Comparison"} (${cmp.unit})`;
+  if (mandiBadge) {
+    const srcMap = {
+      ogd_api: cmp.mandi_is_stale ? "Mandi: Cached Gov Data (OGD)" : "Mandi: Live Gov OGD API",
+      csv_import: "Mandi: Official CSV Import",
+      manual_import: "Mandi: Manual Import",
+      seed: "Mandi: Demonstration / Seed Data",
+    };
+    mandiBadge.textContent = srcMap[cmp.mandi_source] || "Mandi: No Data";
+  }
+
+  if (cmp.mandi_available && cmp.mandi_modal_price_kg !== null) {
+    mandiPriceEl.textContent = `₹${Number(cmp.mandi_modal_price_kg).toFixed(2)}/kg`;
+    mandiMetaEl.textContent = `${cmp.mandi_market || ""} (${cmp.mandi_district || ""}) · ${cmp.mandi_arrival_date || "--"}`;
+  } else {
+    mandiPriceEl.textContent = "₹--/kg";
+    mandiMetaEl.textContent = "No mandi observation in 90-day window";
+  }
+
+  if (cmp.farmcart_avg_price_kg !== null) {
+    fcPriceEl.textContent = `₹${Number(cmp.farmcart_avg_price_kg).toFixed(2)}/kg`;
+    fcMetaEl.textContent = `${cmp.farmcart_compatible_count} listing(s) · Range ₹${Number(cmp.farmcart_min_price_kg).toFixed(2)}–₹${Number(cmp.farmcart_max_price_kg).toFixed(2)}/kg`;
+  } else {
+    fcPriceEl.textContent = "₹--/kg";
+    fcMetaEl.textContent = `${cmp.farmcart_listing_count || 0} active listings`;
+  }
+
+  if (cmp.price_difference_kg !== null && cmp.price_difference_pct !== null) {
+    const sign = cmp.price_difference_kg > 0 ? "+" : "";
+    diffValEl.textContent = `${sign}₹${Number(cmp.price_difference_kg).toFixed(2)}/kg`;
+    diffPctEl.textContent = `${sign}${Number(cmp.price_difference_pct).toFixed(1)}% vs mandi modal`;
+  } else {
+    diffValEl.textContent = "--";
+    diffPctEl.textContent = "Insufficient matching data";
+  }
+
+  if (limEl) {
+    if (cmp.limitation_note) {
+      limEl.style.display = "block";
+      limEl.textContent = cmp.limitation_note;
+    } else {
+      limEl.style.display = "none";
+    }
+  }
+
+  if (!cmp.listings || cmp.listings.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="6" class="small-note">No active FarmCart listings found for ${cmp.canonical_commodity || cmp.commodity}.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = cmp.listings.map((item) => {
+    const normTxt = item.unit_compatible && item.normalized_price_per_kg !== null
+      ? `₹${Number(item.normalized_price_per_kg).toFixed(2)}/kg`
+      : "Incompatible unit";
+    let diffTxt = "--";
+    if (item.price_diff_vs_mandi_kg !== null) {
+      const s = item.price_diff_vs_mandi_kg > 0 ? "+" : "";
+      diffTxt = `${s}₹${Number(item.price_diff_vs_mandi_kg).toFixed(2)}/kg (${s}${Number(item.price_diff_pct).toFixed(1)}%)`;
+    }
+    return `
+      <tr>
+        <td><strong>${item.product_name}</strong></td>
+        <td><span class="badge">Grade ${item.quality_grade}</span></td>
+        <td>${item.farmer_location}</td>
+        <td>₹${Number(item.raw_price_per_unit).toFixed(2)} / ${item.unit}</td>
+        <td>${normTxt}</td>
+        <td>${diffTxt}</td>
+      </tr>
+    `;
+  }).join("");
 }
 
 // ------------------------------------------------------------
