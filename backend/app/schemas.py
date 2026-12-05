@@ -1,4 +1,3 @@
-
 """
 Pydantic Request & Response Validation Schemas
 Primary Maintainer: Swyam Shukla (Database Lead)
