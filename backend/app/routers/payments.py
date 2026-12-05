@@ -1,12 +1,12 @@
 """
 Payments & Gateway Router
 Primary Maintainer: Hemant Yadav & Anshika Sharma
-Extended for Phase 2:
-  - Gateway Checkout Order Initiation
+Extended for Phase 2 & Phase 4:
+  - Gateway Checkout Order Initiation & Ownership Guards
   - Client Signature Verification & Idempotency
   - Webhook Ingestion & Signature Verification
-  - Append-Only Audit Ledger Inspection
-  - Payout Release Eligibility & Refunds
+  - Append-Only Audit Ledger Inspection (Per-Payment & Global Admin Ledger)
+  - Payout Release Eligibility, Automated Batch Release Trigger & Refunds
 """
 
 from typing import List, Optional
@@ -23,13 +23,52 @@ from ..services.payment_engine import (
     evaluate_payment_release_eligibility,
     refund_payment,
     get_or_create_payment,
+    process_eligible_escrow_releases,
 )
 from ..services.payment_gateways import get_payment_gateway
 
 router = APIRouter(tags=["payments"])
 
 
-# ---------- Phase 2: Payment Gateway Integration ----------
+def _authorize_order_payment_access(db: Session, order: models.Order, user: models.User) -> None:
+    """Allow buyer owner, participating farmer, admin, or reviewer to access order payment."""
+    if user.role in (models.UserRole.admin, models.UserRole.reviewer):
+        return
+    if order.buyer and order.buyer.user_id == user.id:
+        return
+    if user.role == models.UserRole.farmer:
+        farmer = db.query(models.FarmerProfile).filter(models.FarmerProfile.user_id == user.id).first()
+        order_farmers = {i.produce.farmer_id for i in order.items if i.produce}
+        if farmer and farmer.id in order_farmers:
+            return
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to access this payment")
+
+
+# ---------- Phase 2 & 4: Payment Gateway & Escrow Lifecycle ----------
+
+@router.get("/payments/ledger", response_model=List[schemas.PaymentLedgerEntryOut])
+def get_all_payment_ledger(
+    limit: int = 100,
+    db: Session = Depends(get_db),
+    user: models.User = Depends(require_role(models.UserRole.admin, models.UserRole.reviewer)),
+):
+    """Retrieve global append-only payment audit ledger entries (Admin/Reviewer only)."""
+    return (
+        db.query(models.PaymentLedgerEntry)
+        .order_by(models.PaymentLedgerEntry.created_at.desc())
+        .limit(max(1, min(limit, 500)))
+        .all()
+    )
+
+
+@router.post("/payments/process-releases")
+def trigger_escrow_releases(
+    db: Session = Depends(get_db),
+    user: models.User = Depends(require_role(models.UserRole.admin, models.UserRole.reviewer)),
+):
+    """Manually trigger automatic 24-hour escrow release processing (Admin/Reviewer)."""
+    return process_eligible_escrow_releases(db=db)
+
 
 @router.post("/payments/orders/{order_id}/initiate", response_model=schemas.PaymentInitiateResponse)
 def initiate_order_payment(
@@ -42,6 +81,9 @@ def initiate_order_payment(
     order = db.query(models.Order).filter(models.Order.id == order_id).first()
     if not order:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Order not found")
+
+    if user.role != models.UserRole.admin and (not order.buyer or order.buyer.user_id != user.id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the order buyer can initiate payment")
 
     provider = payload.provider if payload else None
     idempotency_key = payload.idempotency_key if payload else None
@@ -56,6 +98,12 @@ def verify_payment_endpoint(
     user: models.User = Depends(get_current_user),
 ):
     """Cryptographically verify payment signature returned by gateway upon client checkout."""
+    payment = db.query(models.Payment).filter(models.Payment.id == payment_id).first()
+    if not payment:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payment not found")
+    if payment.order:
+        _authorize_order_payment_access(db, payment.order, user)
+
     verified_payment = verify_payment(
         db=db,
         payment_id=payment_id,
@@ -104,6 +152,7 @@ def get_order_payment(
     order = db.query(models.Order).filter(models.Order.id == order_id).first()
     if not order:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Order not found")
+    _authorize_order_payment_access(db, order, user)
     return get_or_create_payment(db, order)
 
 
@@ -117,6 +166,8 @@ def get_payment_by_id(
     payment = db.query(models.Payment).filter(models.Payment.id == payment_id).first()
     if not payment:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payment not found")
+    if payment.order:
+        _authorize_order_payment_access(db, payment.order, user)
     return payment
 
 
@@ -148,8 +199,11 @@ def check_release_eligibility_endpoint(
     payment = db.query(models.Payment).filter(models.Payment.id == payment_id).first()
     if not payment:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payment not found")
+    if payment.order:
+        _authorize_order_payment_access(db, payment.order, user)
 
     is_eligible = evaluate_payment_release_eligibility(db, payment)
+    db.refresh(payment)
     return {
         "payment_id": payment.id,
         "is_eligible": is_eligible,
@@ -186,6 +240,8 @@ def get_payment_legacy(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Payment has not been settled yet for this order",
         )
+    if payment.order:
+        _authorize_order_payment_access(db, payment.order, user)
     return payment
 
 

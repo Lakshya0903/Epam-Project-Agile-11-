@@ -69,6 +69,11 @@ def register(payload: schemas.UserRegister, db: Session = Depends(get_db)):
             user_id=user.id,
             farm_or_fpo_name=payload.farm_or_fpo_name,
             pickup_location=payload.pickup_location,
+            address_line=payload.address_line,
+            pincode=payload.pincode,
+            city=payload.city,
+            district=payload.district,
+            state=payload.state,
             latitude=payload.latitude,
             longitude=payload.longitude,
         )
@@ -85,6 +90,11 @@ def register(payload: schemas.UserRegister, db: Session = Depends(get_db)):
             buyer_type=payload.buyer_type,
             business_name=payload.business_name,
             default_location=payload.default_location,
+            address_line=payload.address_line,
+            pincode=payload.pincode,
+            city=payload.city,
+            district=payload.district,
+            state=payload.state,
             latitude=payload.latitude,
             longitude=payload.longitude,
         )

@@ -33,8 +33,10 @@ from .mandi_normalizer import (
 from .ogd_client import (
     fetch_ogd_records,
     is_ogd_configured,
+    _sanitize_error_text,
     OGDError,
     OGDNotConfiguredError,
+    OGDAuthError,
     OGDTimeoutError,
     OGDRateLimitError,
 )
@@ -200,7 +202,8 @@ def sync_mandi_data_on_demand(
         logger.info("OGD unconfigured: %s", cfg_err)
         return False, "ogd_unconfigured"
     except (OGDError, Exception) as ogd_err:
-        logger.warning("Upstream OGD query failed for (%s, %s, %s, %s): %s", state_key, dist_key, mkt_key, comm_key, ogd_err)
+        safe_msg = _sanitize_error_text(str(ogd_err))
+        logger.warning("Upstream OGD query failed for (%s, %s, %s, %s): %s", state_key, dist_key, mkt_key, comm_key, safe_msg)
         cooldown_target = now_utc + timedelta(minutes=settings.mandi_failure_cooldown_minutes)
 
         try:
@@ -216,7 +219,7 @@ def sync_mandi_data_on_demand(
                     status="failed",
                     record_count=0,
                     last_successful_record_count=0,
-                    error_message=str(ogd_err),
+                    error_message=safe_msg,
                     cooldown_until=cooldown_target,
                     source="ogd_api",
                 )
@@ -224,7 +227,7 @@ def sync_mandi_data_on_demand(
             else:
                 metadata.status = "failed"
                 metadata.last_attempted_at = now_utc
-                metadata.error_message = str(ogd_err)
+                metadata.error_message = safe_msg
                 metadata.cooldown_until = cooldown_target
                 metadata.updated_at = now_utc
 
@@ -233,28 +236,39 @@ def sync_mandi_data_on_demand(
             db.rollback()
             logger.error("Failed to commit cache failure state: %s", db_err)
 
-        return False, f"upstream_failed: {ogd_err}"
+        return False, f"upstream_failed: {safe_msg}"
 
-    # Upsert validated records
+    # Upsert validated records (deduplicating both in-batch and against persisted DB rows)
     inserted_count = 0
+    batch_seen: Dict[tuple, models.MandiPriceRecord] = {}
     try:
         for item in raw_records:
             norm_rec, error_msg = validate_mandi_record(item)
             if not norm_rec:
                 continue
 
-            existing = (
-                db.query(models.MandiPriceRecord)
-                .filter(
-                    models.MandiPriceRecord.state == norm_rec["state"],
-                    models.MandiPriceRecord.district == norm_rec["district"],
-                    models.MandiPriceRecord.market == norm_rec["market"],
-                    models.MandiPriceRecord.commodity == norm_rec["commodity"],
-                    models.MandiPriceRecord.variety == norm_rec["variety"],
-                    models.MandiPriceRecord.arrival_date == norm_rec["arrival_date"],
-                )
-                .first()
+            nat_key = (
+                norm_rec["state"],
+                norm_rec["district"],
+                norm_rec["market"],
+                norm_rec["commodity"],
+                norm_rec["variety"],
+                norm_rec["arrival_date"],
             )
+            existing = batch_seen.get(nat_key)
+            if existing is None:
+                existing = (
+                    db.query(models.MandiPriceRecord)
+                    .filter(
+                        models.MandiPriceRecord.state == norm_rec["state"],
+                        models.MandiPriceRecord.district == norm_rec["district"],
+                        models.MandiPriceRecord.market == norm_rec["market"],
+                        models.MandiPriceRecord.commodity == norm_rec["commodity"],
+                        models.MandiPriceRecord.variety == norm_rec["variety"],
+                        models.MandiPriceRecord.arrival_date == norm_rec["arrival_date"],
+                    )
+                    .first()
+                )
 
             if existing:
                 existing.min_price = norm_rec["min_price"]
@@ -263,6 +277,7 @@ def sync_mandi_data_on_demand(
                 existing.arrivals_ton = norm_rec["arrivals_ton"]
                 existing.source = "ogd_api"
                 existing.fetched_at = now_utc
+                batch_seen[nat_key] = existing
             else:
                 new_record = models.MandiPriceRecord(
                     state=norm_rec["state"],
@@ -279,6 +294,7 @@ def sync_mandi_data_on_demand(
                     fetched_at=now_utc,
                 )
                 db.add(new_record)
+                batch_seen[nat_key] = new_record
                 inserted_count += 1
 
         # Update cache metadata on success
@@ -409,6 +425,19 @@ def get_mandi_price_history(
     earliest = records[-1].arrival_date if records else None
     latest = records[0].arrival_date if records else None
 
+    # Derive accurate provenance from the actual records returned (never mislabel seed data as ogd_api)
+    record_sources = {r.source for r in records if r.source}
+    if "ogd_api" in record_sources:
+        resolved_source = "ogd_api"
+    elif "csv_import" in record_sources:
+        resolved_source = "csv_import"
+    elif "manual_import" in record_sources:
+        resolved_source = "manual_import"
+    elif record_sources:
+        resolved_source = next(iter(record_sources))
+    else:
+        resolved_source = "seed"
+
     return {
         "records": formatted,
         "total_count": len(formatted),
@@ -419,7 +448,7 @@ def get_mandi_price_history(
         "earliest_date": earliest,
         "latest_date": latest,
         "is_stale": is_stale,
-        "source": metadata.source if metadata else (records[0].source if records else "seed"),
+        "source": resolved_source,
         "last_fetched_at": last_fetched,
         "last_successful_fetch_at": last_fetched,
         "last_attempted_at": last_attempted,
@@ -518,7 +547,18 @@ def get_mandi_summary_analytics(
     is_stale = not is_cache_fresh(metadata)
     last_fetched = metadata.last_successful_fetch_at or metadata.last_fetched_at if metadata else None
     last_attempted = metadata.last_attempted_at if metadata else None
-    data_source = metadata.source if metadata else (latest_rec.source or "seed")
+
+    record_sources = {r.source for r in records if r.source}
+    if "ogd_api" in record_sources:
+        data_source = "ogd_api"
+    elif "csv_import" in record_sources:
+        data_source = "csv_import"
+    elif "manual_import" in record_sources:
+        data_source = "manual_import"
+    elif record_sources:
+        data_source = next(iter(record_sources))
+    else:
+        data_source = "seed"
 
     return {
         "commodity": commodity,
@@ -736,6 +776,7 @@ def import_mandi_csv_data(
     skipped = 0
     rejected = 0
     errors: List[str] = []
+    batch_seen: Dict[tuple, models.MandiPriceRecord] = {}
 
     try:
         for row_idx, row in enumerate(reader, start=1):
@@ -754,19 +795,29 @@ def import_mandi_csv_data(
                     errors.append(f"Row {row_idx}: {error_reason}")
                 continue
 
-            # Natural key uniqueness check
-            existing = (
-                db.query(models.MandiPriceRecord)
-                .filter(
-                    models.MandiPriceRecord.state == norm_rec["state"],
-                    models.MandiPriceRecord.district == norm_rec["district"],
-                    models.MandiPriceRecord.market == norm_rec["market"],
-                    models.MandiPriceRecord.commodity == norm_rec["commodity"],
-                    models.MandiPriceRecord.variety == norm_rec["variety"],
-                    models.MandiPriceRecord.arrival_date == norm_rec["arrival_date"],
-                )
-                .first()
+            nat_key = (
+                norm_rec["state"],
+                norm_rec["district"],
+                norm_rec["market"],
+                norm_rec["commodity"],
+                norm_rec["variety"],
+                norm_rec["arrival_date"],
             )
+            # Natural key uniqueness check (both in-batch and persisted DB)
+            existing = batch_seen.get(nat_key)
+            if existing is None:
+                existing = (
+                    db.query(models.MandiPriceRecord)
+                    .filter(
+                        models.MandiPriceRecord.state == norm_rec["state"],
+                        models.MandiPriceRecord.district == norm_rec["district"],
+                        models.MandiPriceRecord.market == norm_rec["market"],
+                        models.MandiPriceRecord.commodity == norm_rec["commodity"],
+                        models.MandiPriceRecord.variety == norm_rec["variety"],
+                        models.MandiPriceRecord.arrival_date == norm_rec["arrival_date"],
+                    )
+                    .first()
+                )
 
             if existing:
                 if (
@@ -783,6 +834,7 @@ def import_mandi_csv_data(
                     existing.source = "csv_import"
                     existing.fetched_at = now_utc
                     updated += 1
+                batch_seen[nat_key] = existing
             else:
                 new_rec = models.MandiPriceRecord(
                     state=norm_rec["state"],
@@ -799,6 +851,7 @@ def import_mandi_csv_data(
                     fetched_at=now_utc,
                 )
                 db.add(new_rec)
+                batch_seen[nat_key] = new_rec
                 inserted += 1
 
         db.commit()
@@ -872,6 +925,178 @@ def get_mandi_platform_status(db: Session) -> Dict[str, Any]:
         "total_records": total_records,
         "commodity_counts": commodity_counts,
         "recent_fetches": fetches,
+    }
+
+
+def _normalize_price_to_kg(price_per_unit: float, unit: Optional[str]) -> Tuple[Optional[float], bool]:
+    """Convert compatible FarmCart listing units (kg, quintal, ton) to INR/kg."""
+    u = (unit or "kg").strip().lower()
+    if u in ("kg", "kilogram", "kgs"):
+        return round(price_per_unit, 2), True
+    if u in ("quintal", "qtl"):
+        return round(price_per_unit / 100.0, 2), True
+    if u in ("ton", "tonne", "mt"):
+        return round(price_per_unit / 1000.0, 2), True
+    return None, False
+
+
+def compare_mandi_and_farmcart_prices(
+    db: Session,
+    commodity: str = "Tomato",
+    state: Optional[str] = None,
+    district: Optional[str] = None,
+    market: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Compare relevant government mandi modal prices (INR/kg) against active
+    FarmCart farmer listing prices (INR/kg) with explicit geographic, temporal,
+    unit-compatibility, and data-source provenance context.
+    Never fabricates live prices or silently compares incompatible units/commodities.
+    """
+    canonical_comm = normalize_commodity(commodity)
+    if not canonical_comm:
+        return {
+            "commodity": commodity,
+            "canonical_commodity": None,
+            "unit": "INR/kg",
+            "mandi_available": False,
+            "farmcart_listing_count": 0,
+            "farmcart_compatible_count": 0,
+            "farmcart_source": "farmcart_listings",
+            "geographic_context": "Unsupported commodity",
+            "limitation_note": f"Commodity '{commodity}' is not among the 5 canonical commodities ({', '.join(sorted(CANONICAL_COMMODITIES))}).",
+            "listings": [],
+        }
+
+    # 1. Retrieve latest relevant mandi observation within 90-day window
+    summary = get_mandi_summary_analytics(
+        db,
+        state=state,
+        district=district,
+        market=market,
+        commodity=canonical_comm,
+    )
+
+    mandi_available = summary is not None
+    mandi_modal_kg = summary["latest_modal_kg"] if summary else None
+    mandi_modal_quintal = summary["latest_modal_quintal"] if summary else None
+    mandi_state = summary.get("state") if summary else state
+    mandi_district = summary.get("district") if summary else district
+    mandi_market = summary.get("market") if summary else market
+    mandi_date = summary.get("latest_arrival_date") if summary else None
+    mandi_source = summary.get("data_source") if summary else None
+    mandi_is_stale = summary.get("is_stale", True) if summary else True
+
+    # 2. Query active FarmCart produce listings matching canonical commodity
+    produce_items = (
+        db.query(models.Produce)
+        .filter(
+            models.Produce.status == models.ProduceStatus.available,
+            models.Produce.quantity_available > 0,
+        )
+        .all()
+    )
+
+    matched_listings = [
+        p for p in produce_items
+        if normalize_commodity(p.product_name) == canonical_comm
+    ]
+
+    # Prefer listings in matching district/state when location filter is active
+    loc_filtered = matched_listings
+    geo_context = "All active FarmCart regions"
+    limitation_note = None
+
+    filter_terms = [t.strip().lower() for t in (district, state) if t and t.strip().lower() not in ("all", "all districts", "all states")]
+    if filter_terms and matched_listings:
+        regional = []
+        for p in matched_listings:
+            loc_blob = " ".join(filter(None, [
+                p.pickup_location,
+                p.farmer.district if p.farmer else None,
+                p.farmer.state if p.farmer else None,
+                p.farmer.city if p.farmer else None,
+            ])).lower()
+            if any(term in loc_blob for term in filter_terms):
+                regional.append(p)
+        if regional:
+            loc_filtered = regional
+            geo_context = f"Matched FarmCart listings in {', '.join([t.title() for t in filter_terms])}"
+        else:
+            geo_context = "No FarmCart listings in selected district/state; showing all active FarmCart listings for reference"
+            limitation_note = (
+                f"No active FarmCart '{canonical_comm}' listings found in {district or state}. "
+                "Cross-region comparison is shown for reference only."
+            )
+
+    listing_rows: List[Dict[str, Any]] = []
+    compatible_prices: List[float] = []
+
+    for p in loc_filtered:
+        norm_kg, compat = _normalize_price_to_kg(p.price_per_unit, p.unit)
+        diff_kg = None
+        diff_pct = None
+        if compat and norm_kg is not None:
+            compatible_prices.append(norm_kg)
+            if mandi_modal_kg and mandi_modal_kg > 0:
+                diff_kg = round(norm_kg - mandi_modal_kg, 2)
+                diff_pct = round((diff_kg / mandi_modal_kg) * 100.0, 2)
+
+        listing_rows.append({
+            "produce_id": p.id,
+            "product_name": p.product_name,
+            "quality_grade": p.quality_grade,
+            "farmer_location": p.pickup_location,
+            "unit": p.unit or "kg",
+            "raw_price_per_unit": round(p.price_per_unit, 2),
+            "normalized_price_per_kg": norm_kg,
+            "unit_compatible": compat,
+            "price_diff_vs_mandi_kg": diff_kg,
+            "price_diff_pct": diff_pct,
+            "source": "farmcart_listings",
+        })
+
+    fc_avg = round(sum(compatible_prices) / len(compatible_prices), 2) if compatible_prices else None
+    fc_min = round(min(compatible_prices), 2) if compatible_prices else None
+    fc_max = round(max(compatible_prices), 2) if compatible_prices else None
+
+    overall_diff_kg = None
+    overall_diff_pct = None
+    if fc_avg is not None and mandi_modal_kg and mandi_modal_kg > 0:
+        overall_diff_kg = round(fc_avg - mandi_modal_kg, 2)
+        overall_diff_pct = round((overall_diff_kg / mandi_modal_kg) * 100.0, 2)
+
+    if not mandi_available:
+        limitation_note = (
+            f"No mandi observations found for '{canonical_comm}' in the selected scope within the 90-day window."
+        )
+    elif not compatible_prices and loc_filtered:
+        limitation_note = "FarmCart listings use non-weight units (e.g. dozen/litre) that cannot be compared directly to INR/kg mandi prices."
+
+    return {
+        "commodity": commodity,
+        "canonical_commodity": canonical_comm,
+        "unit": "INR/kg",
+        "mandi_available": mandi_available,
+        "mandi_state": mandi_state,
+        "mandi_district": mandi_district,
+        "mandi_market": mandi_market,
+        "mandi_arrival_date": mandi_date,
+        "mandi_modal_price_quintal": mandi_modal_quintal,
+        "mandi_modal_price_kg": mandi_modal_kg,
+        "mandi_source": mandi_source,
+        "mandi_is_stale": mandi_is_stale,
+        "farmcart_listing_count": len(loc_filtered),
+        "farmcart_compatible_count": len(compatible_prices),
+        "farmcart_avg_price_kg": fc_avg,
+        "farmcart_min_price_kg": fc_min,
+        "farmcart_max_price_kg": fc_max,
+        "farmcart_source": "farmcart_listings",
+        "price_difference_kg": overall_diff_kg,
+        "price_difference_pct": overall_diff_pct,
+        "geographic_context": geo_context,
+        "limitation_note": limitation_note,
+        "listings": listing_rows,
     }
 
 

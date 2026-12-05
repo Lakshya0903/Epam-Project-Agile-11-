@@ -10,7 +10,8 @@ Extended for Phase 2:
 
 from typing import List, Optional
 from datetime import datetime, timezone, timedelta
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, Body
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from .. import models, schemas
@@ -137,6 +138,26 @@ def logistics_orders(
     return [_format_order_out(o) for o in orders]
 
 
+class CancelOrderRequest(BaseModel):
+    reason: Optional[str] = None
+
+
+def _authorize_order_view(db: Session, order: models.Order, user: models.User) -> None:
+    """Ensure only the buyer, participating farmer, logistics, reviewer, or admin can view an order."""
+    if user.role in (models.UserRole.admin, models.UserRole.reviewer, models.UserRole.logistics):
+        return
+    if user.role == models.UserRole.buyer:
+        buyer = _buyer_profile(db, user)
+        if order.buyer_id == buyer.id:
+            return
+    if user.role == models.UserRole.farmer:
+        farmer = _farmer_profile(db, user)
+        farmer_ids = {i.produce.farmer_id for i in order.items if i.produce}
+        if farmer.id in farmer_ids:
+            return
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to view this order")
+
+
 @router.get("/{order_id}", response_model=schemas.OrderOut)
 def get_order(
     order_id: str,
@@ -150,6 +171,7 @@ def get_order(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Order not found",
         )
+    _authorize_order_view(db, order, user)
     return _format_order_out(order)
 
 
@@ -163,6 +185,7 @@ def get_order_tracking_endpoint(
     order = db.query(models.Order).filter(models.Order.id == order_id).first()
     if not order:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Order not found")
+    _authorize_order_view(db, order, user)
     return get_order_tracking(db, order)
 
 
@@ -185,6 +208,7 @@ def update_order_status(
 @router.post("/{order_id}/cancel", response_model=schemas.OrderOut)
 def cancel_order_endpoint(
     order_id: str,
+    payload: Optional[CancelOrderRequest] = Body(default=None),
     db: Session = Depends(get_db),
     user: models.User = Depends(get_current_user),
 ):
@@ -193,7 +217,8 @@ def cancel_order_endpoint(
     if not order:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Order not found")
 
-    cancelled = cancel_order(db, order, actor=user, reason="Cancelled by user")
+    reason = (payload.reason if payload and payload.reason else None) or "Cancelled by user"
+    cancelled = cancel_order(db, order, actor=user, reason=reason)
     return _format_order_out(cancelled)
 
 
