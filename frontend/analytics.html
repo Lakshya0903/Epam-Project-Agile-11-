@@ -236,6 +236,64 @@
     <div class="chart-tooltip" id="chart-tooltip"></div>
   </div>
 
+  <!-- LIVE MANDI VS FARMCART PRICE COMPARISON -->
+  <div class="card" style="margin-bottom:28px;" id="live-comparison-card">
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+      <div>
+        <h3>Mandi vs. FarmCart Live Price Comparison</h3>
+        <p class="small-note" id="cmp-context">Comparing relevant APMC modal price against active FarmCart farmer listings (INR/kg).</p>
+      </div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <span class="badge" id="cmp-mandi-source-badge">Mandi: --</span>
+        <span class="badge success" id="cmp-fc-source-badge">FarmCart: Live Listings</span>
+      </div>
+    </div>
+
+    <div class="grid grid-3" style="margin-top:16px; margin-bottom:16px;">
+      <div class="card" style="padding:14px;">
+        <span class="eyebrow">Mandi Modal Price</span>
+        <div class="metric-stat">
+          <span class="num" id="cmp-mandi-price">₹--/kg</span>
+          <span class="trend" id="cmp-mandi-meta">No mandi observation</span>
+        </div>
+      </div>
+      <div class="card" style="padding:14px;">
+        <span class="eyebrow">FarmCart Avg Listing</span>
+        <div class="metric-stat">
+          <span class="num" id="cmp-fc-price">₹--/kg</span>
+          <span class="trend" id="cmp-fc-meta">0 active listings</span>
+        </div>
+      </div>
+      <div class="card" style="padding:14px;">
+        <span class="eyebrow">Price Difference</span>
+        <div class="metric-stat">
+          <span class="num" id="cmp-diff-val">--</span>
+          <span class="trend" id="cmp-diff-pct">FarmCart vs Mandi</span>
+        </div>
+      </div>
+    </div>
+
+    <div id="cmp-limitation-note" style="display:none; background:#fffbeb; border:1px solid #fde68a; color:#92400e; padding:10px 14px; border-radius:8px; font-size:0.85rem; margin-bottom:14px;"></div>
+
+    <div class="table-responsive">
+      <table>
+        <thead>
+          <tr>
+            <th>FarmCart Product</th>
+            <th>Grade</th>
+            <th>Farmer Location</th>
+            <th>FarmCart Price</th>
+            <th>Normalized (INR/kg)</th>
+            <th>Diff vs Mandi</th>
+          </tr>
+        </thead>
+        <tbody id="cmp-listings-body">
+          <tr><td colspan="6" class="small-note">Loading comparison...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
   <!-- COMPARATIVE REALIZATION TABLE -->
   <div class="card" style="margin-bottom:28px;">
     <h3>Economics: Traditional Mandi vs. FarmCart Direct</h3>
