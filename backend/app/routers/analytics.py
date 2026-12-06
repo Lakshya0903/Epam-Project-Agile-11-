@@ -1,3 +1,4 @@
+
 """
 Analytics & Market Intelligence Router
 Primary Maintainer: Swyam Shukla (Database Lead & API Integration 1)
@@ -26,6 +27,7 @@ from ..services.mandi_data_service import (
     get_mandi_price_history,
     get_mandi_summary_analytics,
     calculate_selling_price_guidance,
+    compare_mandi_and_farmcart_prices,
     import_mandi_csv_data,
     get_mandi_platform_status,
     add_mandi_price_record,
@@ -205,6 +207,28 @@ def get_selling_price_guidance(
     return schemas.SellingPriceGuidanceOut(**guidance)
 
 
+@router.get("/comparison", response_model=schemas.MandiFarmCartComparisonOut)
+def get_mandi_vs_farmcart_comparison(
+    commodity: str = "Tomato",
+    state: Optional[str] = None,
+    district: Optional[str] = None,
+    market: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    """
+    Compare relevant government mandi modal prices (INR/kg) against active
+    FarmCart farmer selling prices (INR/kg) with explicit provenance and context.
+    """
+    comp = compare_mandi_and_farmcart_prices(
+        db=db,
+        commodity=commodity,
+        state=state,
+        district=district,
+        market=market,
+    )
+    return schemas.MandiFarmCartComparisonOut(**comp)
+
+
 # ============================================================
 # 5. ADMIN MANUAL CSV DATA IMPORT & AUDIT
 # ============================================================
@@ -281,4 +305,3 @@ def record_mandi_price(
 ):
     """Insert a single validated mandi benchmark record (Admin only)."""
     return add_mandi_price_record(db, payload)
-Displaying analytics.py.
