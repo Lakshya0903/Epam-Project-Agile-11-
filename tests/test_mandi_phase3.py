@@ -40,7 +40,9 @@ from app.services.ogd_client import (
     fetch_ogd_records,
     OGDError,
     OGDNotConfiguredError,
+    OGDAuthError,
     OGDTimeoutError,
+    OGDRateLimitError,
     OGDResponseError,
 )
 from app.services.mandi_data_service import (
