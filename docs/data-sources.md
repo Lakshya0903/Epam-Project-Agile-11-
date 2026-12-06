@@ -67,13 +67,34 @@ When consuming raw mandi data feeds, our analytics and ingestion modules must ac
 
 ---
 
-## 4. Phase 1 Implementation & Phase 2 Roadmap
+## 4. Phase 3 Implemented Architecture & Data Verification
 
-- **Phase 1 (Current)**:
-  - Database table `mandi_price_records` is created by Swyam Shukla.
-  - Realistic benchmark datasets for key commodities (Potato, Onion, Tomato, Wheat, Rice) are seeded in `seed.py`.
-  - Offline analysis and data validation scripts (`analytics/mandi_analysis.py`, `analytics/data_quality.py`) are provided by Mansi Jain.
-  - Interactive dashboard (`frontend/analytics.html`) visualizes trends.
-- **Phase 2 (Roadmap)**:
-  - Background asynchronous cron worker using `httpx` to poll `data.gov.in` API daily at 21:00 IST.
-  - Automated SMS/Push price advisory alerting farmers when their listed price is >20% below current terminal market modal prices.
+### A. Live Official Resource Verification
+- **Verified Endpoint**: `https://api.data.gov.in/resource/9ef84268-d588-465a-a308-a864a43d0070`
+- **Catalog Dataset**: *Current Daily Price of Various Commodities from Various Markets (Mandi)* (AGMARKNET).
+- **Supported Query Filters**: `filters[state]`, `filters[district]`, `filters[market]`, `filters[commodity]`.
+- **Historical Scope Limitation**: The live OGD resource publishes *current daily market arrivals*, not continuous 90-day historical time-series per market in a single request. 
+- **FarmCart Solution**:
+  1. **On-Demand Caching**: Each query against a district/market/commodity fetches current arrivals and persists them into `mandi_price_records`. Over time, records accumulate into continuous local time-series.
+  2. **Cache Provenance**: Evaluated via `mandi_cache_metadata` with a configurable 6-hour TTL (`MANDI_CACHE_TTL_HOURS`).
+  3. **Stale Data Fallback**: If external connectivity fails or the upstream API is unavailable, FarmCart serves the cached records with `is_stale=True` and reports the last successful fetch timestamp.
+  4. **Admin Manual CSV Ingestion**: Authenticated administrators can ingest verified Agmarknet historical CSV dumps directly via `POST /analytics/mandi-prices/import`.
+
+### B. Standardized Commodity Normalization
+FarmCart canonicalizes all incoming records into 5 supported commodities:
+- **Tomato**: *tamatar, hybrid tomato, desi tomato*
+- **Onion**: *pyaz, kanda, red onion, white onion, nashik onion*
+- **Potato**: *aloo, batata, jyoti potato, chandramukhi*
+- **Wheat**: *gehun, gehu, sharbati, lokwan, kanak*
+- **Rice**: *chawal, dhan, paddy, basmati, raw rice*
+
+Unrelated commodities are strictly rejected from being silently converted into supported categories.
+
+### C. Official CSV Import Specification
+The manual import parser accepts standard Agmarknet and data.gov.in CSV exports with the following header format:
+```csv
+state,district,market,commodity,variety,arrival_date,min_price,max_price,modal_price,arrivals_ton
+Maharashtra,Nashik,Lasalgaon,Onion,Red,2026-11-01,1850,2700,2300,820
+Punjab,Ludhiana,Khanna,Wheat,Sharbati,2026-11-01,2320,2620,2470,1000
+```
+Deduplication is performed on the natural unique key `(state, district, market, commodity, variety, arrival_date)`.
