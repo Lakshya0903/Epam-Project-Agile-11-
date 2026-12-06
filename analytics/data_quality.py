@@ -1,7 +1,5 @@
 """
 Agricultural Mandi Data Quality & Hygiene Engine
-Author: Mansi Jain (Data Analyst & Testing Engineer)
-
 Audits agricultural pricing feeds for date validity, nomenclature standardization,
 outlier detection via Interquartile Range (IQR), and duplicate entry detection.
 """
@@ -10,22 +8,52 @@ from typing import List, Dict, Any, Tuple
 from datetime import datetime
 import re
 
+import sys
+import os
 
-CANONICAL_COMMODITIES = {
-    "tomato": "Tomato",
-    "tamatar": "Tomato",
-    "onion": "Onion",
-    "pyaz": "Onion",
-    "kanda": "Onion",
-    "potato": "Potato",
-    "aloo": "Potato",
-    "batata": "Potato",
-    "wheat": "Wheat",
-    "gehun": "Wheat",
-    "rice": "Rice",
-    "chawal": "Rice",
-    "dhan": "Paddy (Dhan)",
-}
+# If running within backend context or standalone
+backend_services = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend", "app", "services")
+if os.path.exists(backend_services) and backend_services not in sys.path:
+    sys.path.insert(0, backend_services)
+
+try:
+    from app.services.mandi_normalizer import (
+        CANONICAL_COMMODITIES,
+        COMMODITY_ALIASES,
+        normalize_commodity,
+        parse_arrival_date,
+        validate_mandi_record,
+    )
+except ImportError:
+    # Standalone fallback definitions
+    CANONICAL_COMMODITIES = {"Tomato", "Onion", "Potato", "Wheat", "Rice"}
+    COMMODITY_ALIASES = {
+        "tomato": "Tomato", "tamatar": "Tomato", "tomatoes": "Tomato",
+        "onion": "Onion", "pyaz": "Onion", "kanda": "Onion", "onions": "Onion",
+        "potato": "Potato", "aloo": "Potato", "batata": "Potato", "potatoes": "Potato",
+        "wheat": "Wheat", "gehun": "Wheat", "gehu": "Wheat",
+        "rice": "Rice", "chawal": "Rice", "dhan": "Rice", "paddy": "Rice",
+    }
+    def normalize_commodity(name):
+        if not name: return None
+        return COMMODITY_ALIASES.get(str(name).strip().lower())
+    def parse_arrival_date(d):
+        for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y"):
+            try: return datetime.strptime(str(d).strip(), fmt).strftime("%Y-%m-%d")
+            except: pass
+        return None
+    def validate_mandi_record(raw):
+        comm = normalize_commodity(raw.get("commodity"))
+        if not comm: return None, "Unsupported commodity"
+        d = parse_arrival_date(raw.get("arrival_date") or raw.get("date"))
+        if not d: return None, "Invalid date"
+        try:
+            min_p, max_p, mod_p = float(raw["min_price"]), float(raw["max_price"]), float(raw["modal_price"])
+            if min_p <= 0 or max_p <= 0 or mod_p <= 0 or not (min_p <= mod_p <= max_p):
+                return None, "Invalid price bounds"
+            return {"commodity": comm, "arrival_date": d, "min_price": min_p, "max_price": max_p, "modal_price": mod_p}, None
+        except Exception as e:
+            return None, str(e)
 
 
 def audit_mandi_dataset(records: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -46,69 +74,44 @@ def audit_mandi_dataset(records: List[Dict[str, Any]]) -> Dict[str, Any]:
     seen_keys = set()
 
     for idx, r in enumerate(records):
-        has_error = False
+        norm_rec, error_reason = validate_mandi_record(r)
+        if error_reason:
+            if "date" in error_reason.lower():
+                issues["invalid_date"].append({"index": idx, "record": r, "reason": error_reason})
+            elif "commodity" in error_reason.lower():
+                issues["unrecognized_commodity"].append({"index": idx, "record": r, "reason": error_reason})
+            elif "price" in error_reason.lower() or "spread" in error_reason.lower():
+                issues["invalid_price_bounds"].append({"index": idx, "record": r, "reason": error_reason})
+            else:
+                issues["invalid_price_bounds"].append({"index": idx, "record": r, "reason": error_reason})
+            continue
 
-        # 1. Date format check (YYYY-MM-DD or DD-MM-YYYY)
-        raw_date = str(r.get("date", "")).strip()
-        parsed_date = None
-        for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y"):
-            try:
-                parsed_date = datetime.strptime(raw_date, fmt)
-                break
-            except ValueError:
-                pass
-
-        if not parsed_date:
-            issues["invalid_date"].append({"index": idx, "record": r, "reason": "Unparseable date format"})
-            has_error = True
-
-        # 2. Commodity nomenclature normalization
-        raw_comm = str(r.get("commodity", "")).strip().lower()
-        if raw_comm not in CANONICAL_COMMODITIES:
-            issues["unrecognized_commodity"].append({"index": idx, "record": r, "reason": f"Unknown commodity: {raw_comm}"})
-            has_error = True
-        else:
-            r["normalized_commodity"] = CANONICAL_COMMODITIES[raw_comm]
-
-        # 3. Price boundary validation
-        min_p = float(r.get("min_price", 0))
-        max_p = float(r.get("max_price", 0))
-        modal_p = float(r.get("modal_price", 0))
-
-        if min_p <= 0 or max_p <= 0 or modal_p <= 0 or not (min_p <= modal_p <= max_p):
-            issues["invalid_price_bounds"].append({
-                "index": idx,
-                "record": r,
-                "reason": f"Inconsistent prices: min={min_p}, modal={modal_p}, max={max_p}"
-            })
-            has_error = True
-
-        # 4. Duplicate check (mandi + commodity + date)
+        # Duplicate check on (state, district, market, commodity, arrival_date)
         dedup_key = (
-            str(r.get("mandi", "")).strip().lower(),
-            raw_comm,
-            raw_date
+            str(norm_rec.get("state", "")).strip().lower(),
+            str(norm_rec.get("district", "")).strip().lower(),
+            str(norm_rec.get("market", "")).strip().lower(),
+            str(norm_rec.get("commodity", "")).strip().lower(),
+            str(norm_rec.get("arrival_date", "")).strip(),
         )
         if dedup_key in seen_keys:
-            issues["duplicates"].append({"index": idx, "record": r, "reason": "Duplicate key for mandi/commodity/date"})
-            has_error = True
-        else:
-            seen_keys.add(dedup_key)
+            issues["duplicates"].append({"index": idx, "record": r, "reason": "Duplicate observation key"})
+            continue
 
-        if not has_error:
-            valid_records.append(r)
+        seen_keys.add(dedup_key)
+        valid_records.append(norm_rec)
 
-    # 5. Outlier Detection via IQR on modal_price per commodity
-    commodities = set(r.get("normalized_commodity", "") for r in valid_records if "normalized_commodity" in r)
+    # Outlier Detection via IQR on modal_price per commodity
+    commodities = set(r.get("commodity", "") for r in valid_records if "commodity" in r)
     for comm in commodities:
-        comm_records = [r for r in valid_records if r.get("normalized_commodity") == comm]
+        comm_records = [r for r in valid_records if r.get("commodity") == comm]
         prices = sorted(r["modal_price"] for r in comm_records)
         n = len(prices)
         if n >= 4:
             q1 = prices[n // 4]
             q3 = prices[(3 * n) // 4]
             iqr = q3 - q1
-            lower_bound = max(0, q1 - 1.5 * iqr)
+            lower_bound = max(0.0, q1 - 1.5 * iqr)
             upper_bound = q3 + 1.5 * iqr
 
             for r in comm_records:
@@ -116,8 +119,8 @@ def audit_mandi_dataset(records: List[Dict[str, Any]]) -> Dict[str, Any]:
                     issues["outliers"].append({
                         "commodity": comm,
                         "price": r["modal_price"],
-                        "bounds": (lower_bound, upper_bound),
-                        "mandi": r.get("mandi"),
+                        "bounds": (round(lower_bound, 2), round(upper_bound, 2)),
+                        "market": r.get("market"),
                     })
 
     clean_count = len(valid_records)
@@ -138,27 +141,3 @@ def audit_mandi_dataset(records: List[Dict[str, Any]]) -> Dict[str, Any]:
         "clean_dataset": valid_records,
     }
 
-
-if __name__ == "__main__":
-    import sys, os
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from mandi_analysis import SAMPLE_MANDI_DATA
-
-    # Add intentional test anomaly to verify audit detection
-    test_data = list(SAMPLE_MANDI_DATA) + [
-        {"date": "invalid-date", "commodity": "Tomato", "mandi": "Azadpur", "min_price": 2000, "max_price": 2500, "modal_price": 2200},
-        {"date": "2026-11-01", "commodity": "Onion", "mandi": "Lasalgaon", "min_price": 5000, "max_price": 2000, "modal_price": 3000}, # inverted
-    ]
-
-    report = audit_mandi_dataset(test_data)
-    print("=" * 60)
-    print("FARMCART DATA QUALITY AUDIT REPORT")
-    print("=" * 60)
-    print(f"Total Records Evaluated : {report['total_records']}")
-    print(f"Clean Records Passed    : {report['clean_records']}")
-    print(f"Data Quality Score      : {report['quality_score_pct']}%")
-    print(f"Invalid Date Records    : {len(report['issues']['invalid_date'])}")
-    print(f"Invalid Price Bounds    : {len(report['issues']['invalid_price_bounds'])}")
-    print(f"Duplicate Keys          : {len(report['issues']['duplicates'])}")
-    print(f"Price Outliers Flagged  : {len(report['issues']['outliers'])}")
-    print("=" * 60)

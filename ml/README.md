@@ -1,7 +1,7 @@
 # FarmCart — Machine Learning Research & Feasibility Framework
 
 **Lead:** Alankrit Purohit (AI/ML Lead)  
-**Status:** Phase 1 Feasibility & Benchmark Modeling  
+**Status:** Phase 4 Feasibility & Benchmark Modeling  
 
 ---
 

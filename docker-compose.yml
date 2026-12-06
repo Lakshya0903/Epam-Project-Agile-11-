@@ -1,0 +1,57 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: farmcart-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-farmcart}
+      POSTGRES_USER: ${POSTGRES_USER:-farmcart_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_local_postgres_password}
+    ports:
+      - "5432:5432"
+    volumes:
+      - farmcart_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-farmcart_user} -d ${POSTGRES_DB:-farmcart}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: farmcart-backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+      PORT: ${PORT:-8000}
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-1}
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-farmcart_user}:${POSTGRES_PASSWORD:-change_me_local_postgres_password}@db:5432/${POSTGRES_DB:-farmcart}
+      AUTO_CREATE_TABLES: "false"
+      SECRET_KEY: ${SECRET_KEY:?Set a strong SECRET_KEY (>= 32 chars) in .env or shell before starting production}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:8000,http://127.0.0.1:8000}
+      RENDER_EXTERNAL_URL: ${RENDER_EXTERNAL_URL:-}
+      OGD_API_KEY: ${OGD_API_KEY:-}
+      ESCROW_AUTO_RELEASE_ENABLED: ${ESCROW_AUTO_RELEASE_ENABLED:-true}
+      ESCROW_AUTO_RELEASE_INTERVAL_SECONDS: ${ESCROW_AUTO_RELEASE_INTERVAL_SECONDS:-60}
+      ESCROW_CLAIM_LEASE_SECONDS: ${ESCROW_CLAIM_LEASE_SECONDS:-300}
+      ESCROW_MAX_RELEASE_ATTEMPTS: ${ESCROW_MAX_RELEASE_ATTEMPTS:-10}
+      UPLOAD_DIR: /app/uploads/disputes
+    ports:
+      - "${PORT:-8000}:${PORT:-8000}"
+    volumes:
+      - farmcart_uploads:/app/uploads
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:${PORT:-8000}/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+      retries: 5
+
+volumes:
+  farmcart_pgdata:
+  farmcart_uploads:
