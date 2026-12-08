@@ -141,9 +141,9 @@
 
               <select id="p-grade">
 
-                <option>A</option>
-                <option>B</option>
-                <option>C</option>
+                <option value="A">Grade A (Premium)</option>
+                <option value="B">Grade B (Standard)</option>
+                <option value="C">Grade C (Economy)</option>
 
               </select>
 
@@ -180,6 +180,17 @@
           </div>
 
 
+          <div class="field-row">
+            <div>
+              <label>Harvest date</label>
+              <input type="date" id="p-harvest-date">
+            </div>
+            <div>
+              <label>Expected shelf life (days)</label>
+              <input type="number" id="p-shelf-life" min="1" max="365" value="7" required>
+            </div>
+          </div>
+
           <label data-i18n="available_date">
             Available date
           </label>
@@ -188,6 +199,14 @@
             type="date"
             id="p-date"
           >
+
+          <label>Product image URL (optional)</label>
+          <input type="url" id="p-image-url" placeholder="https://example.com/tomatoes.jpg">
+
+          <label style="margin-top:8px;">
+            <input type="checkbox" id="p-cold-chain" style="width:auto; display:inline-block; margin-right:8px;">
+            Requires cold-chain transport (e.g. dairy, meat, highly perishable)
+          </label>
 
 
           <label data-i18n="label_pickup_location">
@@ -824,8 +843,6 @@
         <div class="card">
           <h3>Create Delivery Zone</h3>
           <form id="admin-zone-form">
-            <label>Zone Code</label>
-            <input type="text" id="az-code" required placeholder="e.g. BLR-NORTH">
             <label>Zone Name</label>
             <input type="text" id="az-name" required placeholder="e.g. Bangalore North Urban">
             <div class="field-row">
@@ -834,8 +851,18 @@
                 <input type="text" id="az-state" required placeholder="Karnataka">
               </div>
               <div>
-                <label>Dispatch Buffer (min)</label>
-                <input type="number" id="az-dispatch-buffer" value="60" min="0">
+                <label>District</label>
+                <input type="text" id="az-district" required placeholder="Bangalore Urban">
+              </div>
+            </div>
+            <div class="field-row">
+              <div>
+                <label>City (optional)</label>
+                <input type="text" id="az-city" placeholder="Bengaluru">
+              </div>
+              <div>
+                <label>Dispatch Buffer (hours)</label>
+                <input type="number" id="az-dispatch-buffer" value="2" min="0" step="0.5">
               </div>
             </div>
             <label>Covered PIN Codes (comma separated)</label>
@@ -877,18 +904,30 @@
         <div class="card">
           <h3>Add Shared Drop Point</h3>
           <form id="admin-droppoint-form">
+            <label>Delivery Zone</label>
+            <select id="adp-zone-id" required>
+              <option value="">-- Select Delivery Zone --</option>
+            </select>
             <label>Drop Point Name</label>
             <input type="text" id="adp-name" required placeholder="e.g. Indiranagar Community Hub">
-            <label>Point Code</label>
-            <input type="text" id="adp-code" required placeholder="e.g. HUB-BLR-01">
             <label>PIN Code (6 digits)</label>
             <input type="text" id="adp-pincode" maxlength="6" required placeholder="560038">
-            <label>Physical Address</label>
+            <label>Address Line</label>
             <input type="text" id="adp-address" required placeholder="12, 100ft Road, Indiranagar">
             <div class="field-row">
               <div>
-                <label>Operating Hours</label>
-                <input type="text" id="adp-hours" value="08:00 - 20:00">
+                <label>City</label>
+                <input type="text" id="adp-city" required placeholder="Bengaluru">
+              </div>
+              <div>
+                <label>District</label>
+                <input type="text" id="adp-district" required placeholder="Bangalore Urban">
+              </div>
+            </div>
+            <div class="field-row">
+              <div>
+                <label>State</label>
+                <input type="text" id="adp-state" required placeholder="Karnataka">
               </div>
               <div>
                 <label>Capacity (Orders)</label>
@@ -897,8 +936,8 @@
             </div>
             <div class="field-row">
               <div>
-                <label>Contact Person</label>
-                <input type="text" id="adp-contact" placeholder="Hub Manager">
+                <label>Operating Hours</label>
+                <input type="text" id="adp-hours" value="08:00 - 20:00">
               </div>
               <div>
                 <label>Contact Phone</label>

@@ -2,19 +2,16 @@
 // FarmCart API Configuration
 // ============================================================
 
-// Local development:
-//   http://localhost:8000
-//
-// Deployed production backend:
-//   https://farmcart-api.onrender.com
-
+// API base resolution:
+//   - Optional explicit override via window.FARMCART_API_BASE
+//   - Local file:// fallback -> http://localhost:8000
+//   - Hosted or local HTTP/HTTPS -> same-origin window.location.origin
 const API_BASE =
-  window.location.hostname === "localhost" ||
-  window.location.hostname === "127.0.0.1" ||
-  window.location.protocol === "file:" ||
-  !window.location.hostname
-    ? "http://localhost:8000"
-    : "https://farmcart-api.onrender.com";
+  typeof window.FARMCART_API_BASE === "string" && window.FARMCART_API_BASE.trim()
+    ? window.FARMCART_API_BASE.trim().replace(/\/+$/, "")
+    : window.location.protocol === "file:" || !window.location.hostname
+      ? "http://localhost:8000"
+      : window.location.origin;
 
 
 // ============================================================
