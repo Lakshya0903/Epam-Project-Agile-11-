@@ -1,12 +1,13 @@
 """
 Disputes & Evidence Management Router
 Primary Maintainer: Aparna Jha & Lakshya Raj Malviya
-Phase 2: Complete Dispute lifecycle with private evidence storage and reviewer resolution.
+Phase 2 & Phase 4: Complete Dispute lifecycle with private evidence storage,
+seller responses, and reviewer resolution.
 """
 
 import os
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Form
+from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
@@ -15,9 +16,11 @@ from ..database import get_db
 from ..utils.security import get_current_user, require_role
 from ..services.dispute_engine import (
     submit_dispute,
+    submit_seller_response,
     attach_dispute_evidence,
     get_dispute_by_id,
     resolve_dispute,
+    format_dispute_out,
 )
 
 router = APIRouter(prefix="/disputes", tags=["disputes"])
@@ -27,6 +30,13 @@ def _buyer_profile(db: Session, user: models.User) -> models.BuyerProfile:
     profile = db.query(models.BuyerProfile).filter(models.BuyerProfile.user_id == user.id).first()
     if not profile:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Buyer profile not found")
+    return profile
+
+
+def _farmer_profile(db: Session, user: models.User) -> models.FarmerProfile:
+    profile = db.query(models.FarmerProfile).filter(models.FarmerProfile.user_id == user.id).first()
+    if not profile:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Farmer profile not found")
     return profile
 
 
@@ -44,7 +54,8 @@ def file_dispute(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Order not found")
         buyer = order.buyer
 
-    return submit_dispute(db, buyer, payload)
+    dispute = submit_dispute(db, buyer, payload)
+    return format_dispute_out(db, dispute)
 
 
 @router.post("/{dispute_id}/evidence", response_model=schemas.DisputeEvidenceOut, status_code=status.HTTP_201_CREATED)
@@ -66,24 +77,40 @@ async def upload_evidence(
     )
 
 
+@router.post("/{dispute_id}/seller-response", response_model=schemas.DisputeOut)
+def seller_respond_to_dispute(
+    dispute_id: str,
+    payload: schemas.DisputeSellerResponse,
+    db: Session = Depends(get_db),
+    user: models.User = Depends(require_role(models.UserRole.farmer, models.UserRole.admin)),
+):
+    """Allow seller (farmer) to submit an explanation/response on an active dispute."""
+    dispute = submit_seller_response(db, dispute_id, actor=user, response_text=payload.response)
+    return format_dispute_out(db, dispute)
+
+
 @router.get("", response_model=List[schemas.DisputeOut])
 def list_disputes(
     status_filter: Optional[str] = None,
     db: Session = Depends(get_db),
     user: models.User = Depends(get_current_user),
 ):
-    """List disputes with role-based filtering (Admins & Reviewers see all; Buyers see own)."""
+    """List disputes with role-based filtering (Admins/Reviewers see all; Buyers & Farmers see own)."""
     query = db.query(models.Dispute)
     if user.role == models.UserRole.buyer:
         buyer = _buyer_profile(db, user)
         query = query.filter(models.Dispute.buyer_id == buyer.id)
+    elif user.role == models.UserRole.farmer:
+        farmer = _farmer_profile(db, user)
+        query = query.filter(models.Dispute.seller_id == farmer.id)
     elif user.role not in (models.UserRole.admin, models.UserRole.reviewer):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
     if status_filter:
         query = query.filter(models.Dispute.status == status_filter.upper())
 
-    return query.order_by(models.Dispute.created_at.desc()).all()
+    disputes = query.order_by(models.Dispute.created_at.desc()).all()
+    return [format_dispute_out(db, d) for d in disputes]
 
 
 @router.get("/mine", response_model=List[schemas.DisputeOut])
@@ -93,12 +120,13 @@ def my_disputes(
 ):
     """Fetch all disputes submitted by the authenticated buyer."""
     buyer = _buyer_profile(db, user)
-    return (
+    disputes = (
         db.query(models.Dispute)
         .filter(models.Dispute.buyer_id == buyer.id)
         .order_by(models.Dispute.created_at.desc())
         .all()
     )
+    return [format_dispute_out(db, d) for d in disputes]
 
 
 @router.get("/{dispute_id}", response_model=schemas.DisputeOut)
@@ -108,7 +136,8 @@ def get_dispute(
     user: models.User = Depends(get_current_user),
 ):
     """Fetch single dispute detail with evidence attachments."""
-    return get_dispute_by_id(db, dispute_id, user)
+    dispute = get_dispute_by_id(db, dispute_id, user)
+    return format_dispute_out(db, dispute)
 
 
 @router.get("/{dispute_id}/evidence/{evidence_id}")
@@ -154,7 +183,7 @@ def assign_reviewer(
     dispute.status = models.DisputeStatus.under_review.value
     db.commit()
     db.refresh(dispute)
-    return dispute
+    return format_dispute_out(db, dispute)
 
 
 @router.post("/{dispute_id}/resolve", response_model=schemas.DisputeOut)
@@ -165,5 +194,5 @@ def resolve_dispute_endpoint(
     user: models.User = Depends(require_role(models.UserRole.admin, models.UserRole.reviewer)),
 ):
     """Resolve dispute (REFUND, RELEASE, or REJECTED) and update financial hold."""
-    return resolve_dispute(db, dispute_id, user, payload)
-
+    dispute = resolve_dispute(db, dispute_id, user, payload)
+    return format_dispute_out(db, dispute)

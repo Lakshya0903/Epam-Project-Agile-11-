@@ -13,6 +13,7 @@ from .. import models, schemas
 from ..database import get_db
 from ..utils.security import get_current_user, require_role
 from ..services.payment_engine import confirm_delivery, confirm_receiver_receipt
+from ..services.batch_engine import check_and_evaluate_cutoff_batches
 from ..services.serviceability_engine import (
     create_delivery_zone,
     update_delivery_zone,
@@ -137,11 +138,30 @@ def list_batches(
     db: Session = Depends(get_db),
     user: models.User = Depends(require_role(models.UserRole.admin, models.UserRole.logistics)),
 ):
-    """Inspect all active or closed delivery batches."""
+    """Inspect all active or closed delivery batches, prioritized by perishability."""
     query = db.query(models.DeliveryBatch)
     if status_filter:
         query = query.filter(models.DeliveryBatch.status == status_filter)
-    return query.order_by(models.DeliveryBatch.created_at.desc()).all()
+    return query.order_by(
+        models.DeliveryBatch.dispatch_priority.desc(),
+        models.DeliveryBatch.created_at.desc(),
+    ).all()
+
+
+@router.post("/logistics/batches/evaluate-cutoffs")
+def evaluate_batch_cutoffs_endpoint(
+    db: Session = Depends(get_db),
+    user: models.User = Depends(require_role(models.UserRole.admin, models.UserRole.logistics)),
+):
+    """Evaluate all open batches past cutoff: dispatch eligible or flag below-threshold for review."""
+    updated = check_and_evaluate_cutoff_batches(db)
+    dispatched_count = sum(1 for b in updated if b.status == "dispatched")
+    flagged_count = sum(1 for b in updated if b.status == "review_required")
+    return {
+        "evaluated_count": len(updated),
+        "dispatched_count": dispatched_count,
+        "flagged_for_review_count": flagged_count,
+    }
 
 
 @router.get("/logistics/batches/{batch_id}", response_model=schemas.DeliveryBatchOut)
